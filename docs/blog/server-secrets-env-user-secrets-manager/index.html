@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<!--[if lt IE 7]><html class="no-js lt-ie9 lt-ie8 lt-ie7"><![endif]-->
+<!--[if IE 7]><html class="no-js lt-ie9 lt-ie8" <![endif]-->
+<!--[if IE 8]><html class="no-js lt-ie9" <![endif]-->
+<!--[if gt IE 8]><!--> <html class="no-js"> <!--<![endif]--><head>
+	<meta charset="utf-8" />
+	<meta http-equiv="X-UA-Compatible" content="IE=edge,chrome=1" />
+	<meta name="viewport" content="width=device-width, initial-scale=1" />
+	<meta name="description" content="" />
+	<title>環境変数・専用ユーザー・Secrets Managerで考えるサーバーの秘密情報管理 | Avocado Planet</title>
+
+	<!-- Open Graph Meta -->
+	<meta content="Avocado Planet" property="og:site_name" /><meta content="環境変数・専用ユーザー・Secrets Managerで考えるサーバーの秘密情報管理" property="og:title" /><meta content="article" property="og:type" /><meta content="パスワードの渡し方、Tomcatを専用ユーザーで動かす理由、Secrets Managerが安全とされる理由を、限界も含めて解説します。" property="og:description" /><meta content="https://avocado-planet.github.io/blog/blog/server-secrets-env-user-secrets-manager/" property="og:url" /><meta
+		content="2026-12-29T00:00:00+00:00"
+		property="article:published_time"
+	/>
+	<meta content="https://avocado-planet.github.io/blog/about/" property="article:author" /><meta
+		content="https://avocado-planet.github.io/blog/assets/img/touring.jpg"
+		property="og:image"
+	/><!-- Twitter Cards -->
+	<meta name="twitter:card" content="summary" />
+	<meta name="twitter:site" content="@" />
+	<meta name="twitter:creator" content="@" /><meta name="twitter:title" content="環境変数・専用ユーザー・Secrets Managerで考えるサーバーの秘密情報管理" /><meta name="twitter:url" content="https://avocado-planet.github.io/blog/blog/server-secrets-env-user-secrets-manager/" /><meta name="twitter:description" content="パスワードの渡し方、Tomcatを専用ユーザーで動かす理由、Secrets Managerが安全とされる理由を、限界も含めて解説します。" /><meta
+		name="twitter:image:src"
+		content="https://avocado-planet.github.io/blog/assets/img/touring.jpg"
+	/><!-- Favicon -->
+	<link rel="icon" type="image/x-icon" href=""/>
+
+	<!-- Come and get me RSS readers -->
+	<link rel="alternate" type="application/rss+xml" title="Avocado Planet"
+	href="https://avocado-planet.github.io/blog/feed.xml" />
+
+	<!-- Stylesheet -->
+	<link rel="stylesheet" href="/blog/assets/css/style.css" />
+
+	<!-- Canonical URL -->
+	<link
+		rel="canonical"
+		href="https://avocado-planet.github.io/blog/blog/server-secrets-env-user-secrets-manager/"
+	/></head>
+<body> <div class="header ">
+     <div class="container">
+         <h1 class="logo"><a href="/blog/">Avocado Planet</a></h1>
+         <nav class="nav-collapse">
+             <ul class="noList"><li class="elementfirst">
+                     <a href="/blog/index.html">Home</a>
+                 </li><li class="elementlast">
+                     <a href="/blog/about">About</a>
+                 </li><li> <a href="https://github.com/avocado-planet/" target="_blank">GitHub</a></li>
+             </ul>
+         </nav>
+     </div>
+ </div><!-- end .header -->
+<div class="content">
+      <div class="container">
+         <article class="post"><header>
+    <h1 class="postTitle">環境変数・専用ユーザー・Secrets Managerで考えるサーバーの秘密情報管理</h1>
+    <p class="meta">December 29, 2026 | <span class="time">2</span> Minute Read</p>
+  </header>
+
+  <p>サーバー運用では「パスワードは環境変数で」「Tomcatは専用ユーザーで」「秘密情報はSecrets Managerに」とよく言われます。どれも正しい助言ですが、<strong>それだけで安全になるわけではありません</strong>。この記事では、それぞれが何を防ぎ、何を防げないのかを整理します。</p>
+
+<p><img src="/blog/assets/img/secure-ops-layers.svg" alt="3つの対策の役割" /></p>
+
+<h2 id="1-環境変数漏れる経路を減らす">1. 環境変数：漏れる経路を減らす</h2>
+
+<h3 id="コマンド引数が危ない理由">コマンド引数が危ない理由</h3>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>mycmd <span class="nt">--password</span><span class="o">=</span><span class="s1">'S3cret!'</span>
+</code></pre></div></div>
+
+<p>この書き方では、値が次の場所に残る可能性があります。</p>
+
+<ul>
+  <li>シェルの履歴</li>
+  <li><code class="language-plaintext highlighter-rouge">ps</code> や <code class="language-plaintext highlighter-rouge">/proc/&lt;PID&gt;/cmdline</code>（標準的な設定では他のユーザーも読めます）</li>
+  <li>コマンドを記録する監査ログ</li>
+</ul>
+
+<p>一方、<code class="language-plaintext highlighter-rouge">/proc/&lt;PID&gt;/environ</code> を読めるのは、基本的に同じユーザーとrootです。</p>
+
+<h3 id="安全な設定のしかた">安全な設定のしかた</h3>
+
+<p><code class="language-plaintext highlighter-rouge">export PGPASSWORD='S3cret!'</code> と直接打つと、結局は履歴に残ります。対話的に入力しましょう（bash）。</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">read</span> <span class="nt">-rsp</span> <span class="s1">'DB password: '</span> PGPASSWORD<span class="p">;</span> <span class="nb">echo
+export </span>PGPASSWORD
+psql <span class="nt">-h</span> db.example.internal <span class="nt">-U</span> app <span class="nt">-d</span> appdb
+<span class="nb">unset </span>PGPASSWORD
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">psql</code> は <code class="language-plaintext highlighter-rouge">PGPASSWORD</code> を自分で読みます。<code class="language-plaintext highlighter-rouge">mycmd -p"$PASS"</code> のように書くと、シェルが値を展開して引数にするため、環境変数を使う意味が薄れます。</p>
+
+<h3 id="mcp設定の場合">MCP設定の場合</h3>
+
+<p>MCPクライアントの多くは、サーバーに渡す環境変数を設定ファイルの <code class="language-plaintext highlighter-rouge">env</code> に書けます。値はサーバープロセスに渡るもので、ツール呼び出しのためにLLMへ送る必要はありません。</p>
+
+<p>ただし、次の点に注意してください。</p>
+
+<ul>
+  <li>設定ファイルに直接書けば、<strong>平文保存と同じ</strong>です。</li>
+  <li>AIエージェントがファイル読み取りやシェル実行をできる場合、値を読める可能性があります。</li>
+  <li>MCPサーバーがエラーやツールの結果に値を含めると、会話に入ります。</li>
+</ul>
+
+<h3 id="防げないこと">防げないこと</h3>
+
+<p>同じユーザーの別プロセスやrootからは読めます。子プロセスにも引き継がれ、デバッグ出力やダンプに混ざることもあります。</p>
+
+<h2 id="2-専用ユーザー被害の範囲を狭める">2. 専用ユーザー：被害の範囲を狭める</h2>
+
+<p>Webアプリに脆弱性があると、攻撃者は<strong>Tomcatの実行ユーザーの権限で</strong>操作できます。<code class="language-plaintext highlighter-rouge">root</code> で動かしていればサーバー全体が危険にさらされます。<code class="language-plaintext highlighter-rouge">tomcat</code> ユーザーなら、基本的にそのユーザーに許可した範囲に限られます。これが最小権限の原則です。</p>
+
+<h3 id="ファイル権限">ファイル権限</h3>
+
+<p>プログラム本体はrootが所有し、Tomcatには読み取りだけを許可します。書き込めるのは必要な場所だけにします。</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">sudo </span>useradd <span class="nt">--system</span> <span class="nt">--home-dir</span> /opt/tomcat <span class="nt">--shell</span> /usr/sbin/nologin tomcat
+<span class="nb">sudo chown</span> <span class="nt">-R</span> root:tomcat /opt/tomcat
+<span class="nb">sudo chmod</span> <span class="nt">-R</span> <span class="nv">u</span><span class="o">=</span>rwX,g<span class="o">=</span>rX,o<span class="o">=</span> /opt/tomcat
+<span class="nb">sudo mkdir</span> <span class="nt">-p</span> /opt/tomcat/conf/Catalina/localhost
+<span class="nb">sudo chown</span> <span class="nt">-R</span> tomcat:tomcat /opt/tomcat/<span class="o">{</span>logs,temp,work<span class="o">}</span>
+</code></pre></div></div>
+
+<p>WARを自動展開する場合は、<code class="language-plaintext highlighter-rouge">webapps</code> への書き込み権限も必要です。</p>
+
+<h3 id="systemdでさらに制限する">systemdでさらに制限する</h3>
+
+<p><code class="language-plaintext highlighter-rouge">/etc/systemd/system/tomcat.service</code> の例です。パスは環境に合わせてください。</p>
+
+<div class="language-ini highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nn">[Unit]</span>
+<span class="py">Description</span><span class="p">=</span><span class="s">Apache Tomcat</span>
+<span class="py">After</span><span class="p">=</span><span class="s">network.target</span>
+
+<span class="nn">[Service]</span>
+<span class="py">User</span><span class="p">=</span><span class="s">tomcat</span>
+<span class="py">Group</span><span class="p">=</span><span class="s">tomcat</span>
+<span class="py">Environment</span><span class="p">=</span><span class="s">CATALINA_HOME=/opt/tomcat</span>
+<span class="py">ExecStart</span><span class="p">=</span><span class="s">/opt/tomcat/bin/catalina.sh run</span>
+<span class="py">SuccessExitStatus</span><span class="p">=</span><span class="s">143</span>
+<span class="py">UMask</span><span class="p">=</span><span class="s">0027</span>
+<span class="py">NoNewPrivileges</span><span class="p">=</span><span class="s">true</span>
+<span class="py">PrivateTmp</span><span class="p">=</span><span class="s">true</span>
+<span class="py">ProtectHome</span><span class="p">=</span><span class="s">true</span>
+<span class="py">ProtectSystem</span><span class="p">=</span><span class="s">strict</span>
+<span class="py">ReadWritePaths</span><span class="p">=</span><span class="s">/opt/tomcat/logs /opt/tomcat/temp /opt/tomcat/work</span>
+
+<span class="nn">[Install]</span>
+<span class="py">WantedBy</span><span class="p">=</span><span class="s">multi-user.target</span>
+</code></pre></div></div>
+
+<p>80番や443番で直接待ち受ける必要がある場合は、rootで起動せず、リバースプロキシを前段に置くか、<code class="language-plaintext highlighter-rouge">AmbientCapabilities=CAP_NET_BIND_SERVICE</code> を使います。</p>
+
+<h3 id="あわせて行いたい堅牢化">あわせて行いたい堅牢化</h3>
+
+<ul>
+  <li>使わない <code class="language-plaintext highlighter-rouge">manager</code>、<code class="language-plaintext highlighter-rouge">host-manager</code>、<code class="language-plaintext highlighter-rouge">examples</code> を削除する</li>
+  <li>使わないAJPコネクタは無効にする（Ghostcat、CVE-2020-1938の対象）</li>
+</ul>
+
+<h2 id="3-secrets-manager置かない管理する">3. Secrets Manager：置かない、管理する</h2>
+
+<p><img src="/blog/assets/img/secrets-manager-flow.svg" alt="Secrets Managerから取得する流れ" /></p>
+
+<h3 id="安全性が高まる理由">安全性が高まる理由</h3>
+
+<table>
+  <thead>
+    <tr>
+      <th>仕組み</th>
+      <th>効果</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>KMSによる暗号化とTLS通信</td>
+      <td>保存中と通信中の値を保護する</td>
+    </tr>
+    <tr>
+      <td>IAMによるアクセス制御</td>
+      <td>許可した主体だけが取得できる</td>
+    </tr>
+    <tr>
+      <td>CloudTrail</td>
+      <td>いつ、誰がAPIを呼んだか追跡できる</td>
+    </tr>
+    <tr>
+      <td>自動ローテーション（要設定）</td>
+      <td>漏れた値が使える期間を短くする</td>
+    </tr>
+    <tr>
+      <td>実行時の取得</td>
+      <td>コードや設定ファイルに平文を置かない</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>EC2やECSではIAMロールを使うと、自動更新される一時的な認証情報で取得できます。「秘密を取り出すためのアクセスキー」をサーバーに置く必要がありません。</p>
+
+<h3 id="権限は1つのシークレットに絞る">権限は1つのシークレットに絞る</h3>
+
+<div class="language-json highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="p">{</span><span class="w">
+  </span><span class="nl">"Version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2012-10-17"</span><span class="p">,</span><span class="w">
+  </span><span class="nl">"Statement"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="w">
+    </span><span class="p">{</span><span class="w">
+      </span><span class="nl">"Effect"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Allow"</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"Action"</span><span class="p">:</span><span class="w"> </span><span class="s2">"secretsmanager:GetSecretValue"</span><span class="p">,</span><span class="w">
+      </span><span class="nl">"Resource"</span><span class="p">:</span><span class="w"> </span><span class="s2">"arn:aws:secretsmanager:ap-northeast-1:123456789012:secret:prod/app/db-??????"</span><span class="w">
+    </span><span class="p">}</span><span class="w">
+  </span><span class="p">]</span><span class="w">
+</span><span class="p">}</span><span class="w">
+</span></code></pre></div></div>
+
+<p>カスタマー管理のKMSキーで暗号化する場合は、そのキーへの <code class="language-plaintext highlighter-rouge">kms:Decrypt</code> も必要です。</p>
+
+<h3 id="tomcatから使う例">Tomcatから使う例</h3>
+
+<p>AWSが提供する <code class="language-plaintext highlighter-rouge">aws-secretsmanager-jdbc</code> を使うと、<code class="language-plaintext highlighter-rouge">context.xml</code> にパスワードを書かずに接続できます。ライブラリと依存JAR、PostgreSQLのJDBCドライバーを配置してください。</p>
+
+<div class="language-xml highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nt">&lt;Resource</span> <span class="na">name=</span><span class="s">"jdbc/appdb"</span>
+          <span class="na">auth=</span><span class="s">"Container"</span>
+          <span class="na">type=</span><span class="s">"javax.sql.DataSource"</span>
+          <span class="na">driverClassName=</span><span class="s">"com.amazonaws.secretsmanager.sql.AWSSecretsManagerPostgreSQLDriver"</span>
+          <span class="na">url=</span><span class="s">"jdbc-secretsmanager:postgresql://db.example.internal:5432/appdb"</span>
+          <span class="na">username=</span><span class="s">"prod/app/db"</span> <span class="nt">/&gt;</span>
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">username</code> に指定するのはシークレット名です。シークレットには <code class="language-plaintext highlighter-rouge">username</code> と <code class="language-plaintext highlighter-rouge">password</code> を含むJSONを保存します。</p>
+
+<h3 id="防げないこと-1">防げないこと</h3>
+
+<ul>
+  <li>サーバーを乗っ取られると、攻撃者も同じIAMロールで取得できる可能性があります。</li>
+  <li>取得した値はアプリのメモリ上では平文です。ログに出せば漏れます。</li>
+  <li>EC2ではIMDSv2を必須にすると、SSRFなどで認証情報を盗まれるリスクを下げられます。</li>
+</ul>
+
+<p>OCIでは、OCI Vault、IAMポリシー、Instance Principalの組み合わせで同じ考え方を実現できます。</p>
+
+<h2 id="まとめ">まとめ</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>対策</th>
+      <th>主に防ぐこと</th>
+      <th>防げないこと</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>環境変数</td>
+      <td>履歴や引数からの漏えい</td>
+      <td>同じユーザーやrootによる読み取り</td>
+    </tr>
+    <tr>
+      <td>専用ユーザー</td>
+      <td>侵害後の被害拡大</td>
+      <td>侵害そのもの、そのユーザーが読める情報の漏えい</td>
+    </tr>
+    <tr>
+      <td>Secrets Manager</td>
+      <td>平文の配置、管理されないアクセス</td>
+      <td>正規の権限を奪った取得</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>どれか1つに頼らず、組み合わせることが大切です。</p>
+
+
+  <!-- POST NAVIGATION -->
+  <footer class="postNav clearfix"><a class="prev" href="/blog/blog/mtls-client-certificate-guide/"><span>&laquo;&nbsp;クライアント証明書認証(mTLS)をやさしく理解する:仕組み・CA検証・運用・.p12・CSRまで</span></a></footer>
+</article>
+      </div>
+   </div><!-- end .content --><div class="footer">
+	<div class="container">
+		<p class="copy">
+			&copy; 2026
+			<a href="http://brianmaierjr.com">Brian Maier Jr.</a> Powered by
+			<a href="http://jekyllrb.com">Jekyll</a>
+		</p>
+
+		<div class="footer-links">
+			<ul class="noList"><li>
+	<a href="https://www.linkedin.com/in/in/%E6%9C%8B-%E5%BC%B5-a77984179" target="_blank">
+	<svg
+		id="linkedin"
+		xmlns="http://www.w3.org/2000/svg"
+		width="96"
+		height="96"
+		viewBox="0 0 96 96"
+	>
+		<g fill="none">
+			<circle
+				class="outer-shape"
+				cx="48"
+				cy="48"
+				r="48"
+				fill="#000"
+			/>
+			<path
+				class="inner-shape"
+				fill="#FFF"
+				d="M10.2966071,46 L0.759821429,46 L0.759821429,15.2881537 L10.2966071,15.2881537 L10.2966071,46 Z M5.52308036,11.0987745 C2.47352679,11.0987745 1.17239551e-12,8.57282522 1.17239551e-12,5.52320357 C1.17239551e-12,2.47282245 2.47276734,-9.65449942e-13 5.52308036,-9.65449942e-13 C8.57339338,-9.65449942e-13 11.0461607,2.47282245 11.0461607,5.52320357 C11.0461607,8.57282522 8.57160714,11.0987745 5.52308036,11.0987745 Z M45.9897321,46 L36.4734821,46 L36.4734821,31.0496663 C36.4734821,27.4866403 36.4016071,22.9173419 31.5151339,22.9173419 C26.5567857,22.9173419 25.7969643,26.7884104 25.7969643,30.7929641 L25.7969643,46 L16.2704464,46 L16.2704464,15.2881537 L25.4170536,15.2881537 L25.4170536,19.4775329 L25.5505357,19.4775329 C26.82375,17.0645326 29.9338839,14.5180472 34.5739286,14.5180472 C44.2257143,14.5180472 46,20.8739927 46,29.1295341 L46,46 L45.9897321,46 Z"
+				transform="translate(25 25)"
+			/>
+		</g>
+	</svg>
+</a>
+</li>
+<li>
+	<a href="https://github.com/avocado-planet" target="_blank">
+		<svg
+			id="github"
+			class="custom-icon"
+			version="1.1"
+			xmlns="http://www.w3.org/2000/svg"
+			xmlns:xlink="http://www.w3.org/1999/xlink"
+			viewBox="0 0 100 100"
+			style="height: 30px; width: 30px;"
+		>
+			<circle
+				class="outer-shape"
+				cx="50"
+				cy="50"
+				r="48"
+				style="opacity: 1;"
+			></circle>
+			<path
+				class="inner-shape"
+				style="opacity: 1;"
+				transform="translate(25,25) scale(0.5)"
+				d="M50,1C22.938,1,1,22.938,1,50s21.938,49,49,49s49-21.938,49-49S77.062,1,50,1z M79.099,79.099 c-3.782,3.782-8.184,6.75-13.083,8.823c-1.245,0.526-2.509,0.989-3.79,1.387v-7.344c0-3.86-1.324-6.699-3.972-8.517 c1.659-0.16,3.182-0.383,4.57-0.67c1.388-0.287,2.855-0.702,4.402-1.245c1.547-0.543,2.935-1.189,4.163-1.938 c1.228-0.75,2.409-1.723,3.541-2.919s2.082-2.552,2.847-4.067s1.372-3.334,1.818-5.455c0.446-2.121,0.67-4.458,0.67-7.01 c0-4.945-1.611-9.155-4.833-12.633c1.467-3.828,1.308-7.991-0.478-12.489l-1.197-0.143c-0.829-0.096-2.321,0.255-4.474,1.053 c-2.153,0.798-4.57,2.105-7.249,3.924c-3.797-1.053-7.736-1.579-11.82-1.579c-4.115,0-8.039,0.526-11.772,1.579 c-1.69-1.149-3.294-2.097-4.809-2.847c-1.515-0.75-2.727-1.26-3.637-1.532c-0.909-0.271-1.754-0.439-2.536-0.503 c-0.782-0.064-1.284-0.079-1.507-0.048c-0.223,0.031-0.383,0.064-0.478,0.096c-1.787,4.53-1.946,8.694-0.478,12.489 c-3.222,3.477-4.833,7.688-4.833,12.633c0,2.552,0.223,4.889,0.67,7.01c0.447,2.121,1.053,3.94,1.818,5.455 c0.765,1.515,1.715,2.871,2.847,4.067s2.313,2.169,3.541,2.919c1.228,0.751,2.616,1.396,4.163,1.938 c1.547,0.543,3.014,0.957,4.402,1.245c1.388,0.287,2.911,0.511,4.57,0.67c-2.616,1.787-3.924,4.626-3.924,8.517v7.487 c-1.445-0.43-2.869-0.938-4.268-1.53c-4.899-2.073-9.301-5.041-13.083-8.823c-3.782-3.782-6.75-8.184-8.823-13.083 C9.934,60.948,8.847,55.56,8.847,50s1.087-10.948,3.231-16.016c2.073-4.899,5.041-9.301,8.823-13.083s8.184-6.75,13.083-8.823 C39.052,9.934,44.44,8.847,50,8.847s10.948,1.087,16.016,3.231c4.9,2.073,9.301,5.041,13.083,8.823 c3.782,3.782,6.75,8.184,8.823,13.083c2.143,5.069,3.23,10.457,3.23,16.016s-1.087,10.948-3.231,16.016 C85.848,70.915,82.88,75.317,79.099,79.099L79.099,79.099z"
+			></path>
+		</svg>
+	</a>
+</li>
+</ul>
+		</div>
+	</div>
+</div>
+<!-- end .footer -->
+<!-- Add jQuery and other scripts -->
+<script src="//ajax.googleapis.com/ajax/libs/jquery/1.11.2/jquery.min.js"></script>
+<script>window.jQuery || document.write('<script src=/blog/assets/js/jquery-1.11.2.min.js><\/script>')</script>
+<script src="/blog/assets/js/dropcap.min.js"></script>
+<script src="/blog/assets/js/responsive-nav.min.js"></script>
+<script src="/blog/assets/js/scripts.js"></script>
+</body>
+
+</html>
